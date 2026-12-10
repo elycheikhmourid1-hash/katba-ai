@@ -6,12 +6,12 @@ Paste a product name + features → get an Arabic title, description, feature bu
 
 ## Stack
 - Next.js (App Router) on Vercel (Hobby)
-- AI via Vercel AI Gateway (`ai` SDK, model `openai/gpt-4o-mini` by default). On Vercel, auth is automatic via OIDC; locally set `AI_GATEWAY_API_KEY`.
-- If AI is unavailable the tool falls back to an offline **demo mode** template.
+- AI via Google Gemini API free tier (`GEMINI_API_KEY`, default models `gemini-3.5-flash-lite` then `gemini-2.5-flash`).
+- If the key is missing or the Gemini call fails, the tool falls back to an offline **demo mode** template.
 - Freemium: `FREE_USES` (default 3) per visitor, tracked by a signed cookie + localStorage + per-IP throttle. Then an "Upgrade" wall linking to `PAYMENT_URL`.
 
 ## Env vars
-See `.env.example`: `PAYMENT_URL`, `FREE_USES`, `AI_MODEL`, `USAGE_SECRET`.
+See `.env.example`: `GEMINI_API_KEY`, `GEMINI_MODEL`, `PAYMENT_URL`, `FREE_USES`, `USAGE_SECRET`.
 
 ## Dev
 ```
