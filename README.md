@@ -6,7 +6,7 @@ Paste a product name + features → get an Arabic title, description, feature bu
 
 ## Stack
 - Next.js (App Router) on Vercel (Hobby)
-- AI via Google Gemini API free tier (`GEMINI_API_KEY`, default models `gemini-3.5-flash-lite` then `gemini-2.5-flash`).
+- AI via Google Gemini API free tier (`GEMINI_API_KEY`, default models `gemini-3.5-flash-lite` then `gemini-3.1-flash-lite`).
 - If the key is missing or the Gemini call fails, the tool falls back to an offline **demo mode** template.
 - Freemium: `FREE_USES` (default 3) per visitor, tracked by a signed cookie + localStorage + per-IP throttle. Then an "Upgrade" wall linking to `PAYMENT_URL`.
 

@@ -60,7 +60,7 @@ export async function POST(req) {
   let result;
   let mode = "ai";
   const geminiKey = process.env.GEMINI_API_KEY;
-  const models = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite,gemini-2.5-flash").split(",").map((s) => s.trim()).filter(Boolean);
+  const models = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",").map((s) => s.trim()).filter(Boolean);
   try {
     if (!geminiKey) throw new Error("GEMINI_API_KEY missing");
     let text = "";
