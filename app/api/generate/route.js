@@ -32,7 +32,7 @@ function readCount(raw) {
 
 // Remove stray CJK characters that models occasionally leak into Arabic output
 function cleanDeep(v) {
-  if (typeof v === "string") return v.replace(/[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]/g, "").replace(/ {2,}/g, " ").trim();
+  if (typeof v === "string") return v.replace(/[\u0400-\u04ff\u0590-\u05ff\u0900-\u097f\u0e00-\u0e7f\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]/g, "").replace(/ {2,}/g, " ").trim();
   if (Array.isArray(v)) return v.map(cleanDeep);
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cleanDeep(x)]));
   return v;
@@ -87,23 +87,26 @@ export async function POST(req) {
     if (!geminiKey) throw new Error("GEMINI_API_KEY missing");
     let text = "";
     let lastErr = "";
+    const t0 = Date.now();
     for (const model of models) {
       for (let attempt = 0; attempt < 2 && !text; attempt++) {
+        if (Date.now() - t0 > 18000) break;
         const resp = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
+            signal: AbortSignal.timeout(9000),
             body: JSON.stringify({
               contents: [{ role: "user", parts: [{ text: buildPrompt(input) }] }],
               generationConfig: { temperature: 0.8, maxOutputTokens: 2048, responseMimeType: "application/json" },
             }),
           }
-        );
+        ).catch((e) => ({ ok: false, status: 0, json: async () => ({ error: { message: e?.name || "network" } }) }));
         if (!resp.ok) {
           const err = await resp.json().catch(() => ({}));
           lastErr += ` | ${model}: HTTP ${resp.status} ${err?.error?.message || ""}`.slice(0, 160);
-          if ([429, 500, 503].includes(resp.status) && attempt === 0) { await new Promise((ok) => setTimeout(ok, 800)); continue; }
+          if ([0, 429, 500, 503].includes(resp.status) && attempt === 0) { await new Promise((ok) => setTimeout(ok, 800)); continue; }
           break;
         }
         const data = await resp.json();
