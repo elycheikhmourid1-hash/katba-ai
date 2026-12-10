@@ -1,4 +1,3 @@
-import { generateText } from "ai";
 import { cookies } from "next/headers";
 import crypto from "node:crypto";
 
@@ -60,16 +59,38 @@ export async function POST(req) {
 
   let result;
   let mode = "ai";
+  const geminiKey = process.env.GEMINI_API_KEY;
+  const models = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite,gemini-2.5-flash").split(",").map((s) => s.trim()).filter(Boolean);
   try {
-    const { text } = await generateText({
-      model: process.env.AI_MODEL || "openai/gpt-4o-mini",
-      prompt: buildPrompt(input),
-      maxOutputTokens: 1400,
-      temperature: 0.8,
-    });
+    if (!geminiKey) throw new Error("GEMINI_API_KEY missing");
+    let text = "";
+    let lastErr = "";
+    for (const model of models) {
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: buildPrompt(input) }] }],
+            generationConfig: { temperature: 0.8, maxOutputTokens: 2048, responseMimeType: "application/json" },
+          }),
+        }
+      );
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        lastErr = `${model}: HTTP ${resp.status} ${err?.error?.message || ""}`.slice(0, 300);
+        continue;
+      }
+      const data = await resp.json();
+      text = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
+      if (text) { mode = `ai:${model}`; break; }
+      lastErr = `${model}: empty response`;
+    }
+    if (!text) throw new Error(lastErr || "no output");
     result = parseJson(text);
   } catch (e) {
-    console.error("AI generation failed, falling back to demo:", e?.message);
+    console.error("Gemini generation failed, falling back to demo:", e?.message);
     result = demoGenerate(input);
     mode = "demo";
   }
