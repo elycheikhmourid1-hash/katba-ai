@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { COOKIE_PRO, stripeEnabled, readSid, getEntitlement, addUse, summary } from "../../../lib/stripe";
 
 export const runtime = "nodejs";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 const FREE_USES = parseInt(process.env.FREE_USES || "3", 10);
 const SECRET = process.env.USAGE_SECRET || "katba-dev-secret";
@@ -89,14 +89,14 @@ export async function POST(req) {
     let lastErr = "";
     const t0 = Date.now();
     for (const model of models) {
-      for (let attempt = 0; attempt < 2 && !text; attempt++) {
-        if (Date.now() - t0 > 18000) break;
+      for (let attempt = 0; attempt < 3 && !text; attempt++) {
+        if (Date.now() - t0 > 38000) break;
         const resp = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
-            signal: AbortSignal.timeout(9000),
+            signal: AbortSignal.timeout(12000),
             body: JSON.stringify({
               contents: [{ role: "user", parts: [{ text: buildPrompt(input) }] }],
               generationConfig: { temperature: 0.8, maxOutputTokens: 2048, responseMimeType: "application/json" },
@@ -106,7 +106,7 @@ export async function POST(req) {
         if (!resp.ok) {
           const err = await resp.json().catch(() => ({}));
           lastErr += ` | ${model}: HTTP ${resp.status} ${err?.error?.message || ""}`.slice(0, 160);
-          if ([0, 429, 500, 503].includes(resp.status) && attempt === 0) { await new Promise((ok) => setTimeout(ok, 800)); continue; }
+          if ([0, 429, 500, 503].includes(resp.status) && attempt < 2) { await new Promise((ok) => setTimeout(ok, 1200 * (attempt + 1))); continue; }
           break;
         }
         const data = await resp.json();
@@ -130,6 +130,8 @@ export async function POST(req) {
     if (mode !== "demo") { try { await addUse(ent); ent.used += 1; } catch (e) { console.error("addUse failed:", e?.message); } }
     return Response.json({ result, mode, pro: summary(ent), paymentUrl, paymentUrlPro });
   }
+  // Don't burn a free use when we had to fall back to the offline demo template
+  if (mode === "demo") return Response.json({ result, mode, used, free: FREE_USES, paymentUrl, paymentUrlPro });
   const next = used + 1;
   jar.set(COOKIE, `${next}.${sign(next)}`, {
     httpOnly: true, sameSite: "lax", secure: true, path: "/", maxAge: 60 * 60 * 24 * 30,
