@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import crypto from "node:crypto";
+import { COOKIE_PRO, stripeEnabled, readSid, getEntitlement, addUse, summary } from "../../../lib/stripe";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -29,6 +30,14 @@ function readCount(raw) {
   return s === sign(n) ? parseInt(n, 10) || 0 : FREE_USES; // tampered => treat as exhausted
 }
 
+// Remove stray CJK characters that models occasionally leak into Arabic output
+function cleanDeep(v) {
+  if (typeof v === "string") return v.replace(/[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]/g, "").replace(/ {2,}/g, " ").trim();
+  if (Array.isArray(v)) return v.map(cleanDeep);
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cleanDeep(x)]));
+  return v;
+}
+
 function parseJson(text) {
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
@@ -49,57 +58,80 @@ export async function POST(req) {
   const jar = await cookies();
   const used = readCount(jar.get(COOKIE)?.value);
   const paymentUrl = process.env.PAYMENT_URL || "";
-  if (used >= FREE_USES) {
-    return Response.json({ error: "limit", paymentUrl, used, free: FREE_USES }, { status: 402 });
+  const paymentUrlPro = process.env.PAYMENT_URL_PRO || "";
+
+  // Paid customers: verified server-side against Stripe (usage counter lives in Stripe customer metadata)
+  let ent = null;
+  if (stripeEnabled()) {
+    const sid = readSid(jar.get(COOKIE_PRO)?.value);
+    if (sid) { try { ent = await getEntitlement(sid); } catch (e) { console.error("entitlement check failed:", e?.message); } }
   }
-  const ip = (req.headers.get("x-forwarded-for") || "local").split(",")[0].trim();
-  if (!ipAllowed(ip)) {
-    return Response.json({ error: "limit", paymentUrl, used: FREE_USES, free: FREE_USES }, { status: 402 });
+  if (ent && ent.used >= ent.limit) {
+    return Response.json({ error: "quota", plan: ent.plan, planName: ent.planName, limit: ent.limit, paymentUrl, paymentUrlPro }, { status: 402 });
+  }
+  if (!ent) {
+    if (used >= FREE_USES) {
+      return Response.json({ error: "limit", paymentUrl, paymentUrlPro, used, free: FREE_USES }, { status: 402 });
+    }
+    const ip = (req.headers.get("x-forwarded-for") || "local").split(",")[0].trim();
+    if (!ipAllowed(ip)) {
+      return Response.json({ error: "limit", paymentUrl, paymentUrlPro, used: FREE_USES, free: FREE_USES }, { status: 402 });
+    }
   }
 
   let result;
   let mode = "ai";
   const geminiKey = process.env.GEMINI_API_KEY;
-  const models = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",").map((s) => s.trim()).filter(Boolean);
+  const models = (process.env.GEMINI_MODEL || "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.5-flash").split(",").map((s) => s.trim()).filter(Boolean);
   try {
     if (!geminiKey) throw new Error("GEMINI_API_KEY missing");
     let text = "";
     let lastErr = "";
     for (const model of models) {
-      const resp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: buildPrompt(input) }] }],
-            generationConfig: { temperature: 0.8, maxOutputTokens: 2048, responseMimeType: "application/json" },
-          }),
+      for (let attempt = 0; attempt < 2 && !text; attempt++) {
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: buildPrompt(input) }] }],
+              generationConfig: { temperature: 0.8, maxOutputTokens: 2048, responseMimeType: "application/json" },
+            }),
+          }
+        );
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          lastErr += ` | ${model}: HTTP ${resp.status} ${err?.error?.message || ""}`.slice(0, 160);
+          if ([429, 500, 503].includes(resp.status) && attempt === 0) { await new Promise((ok) => setTimeout(ok, 800)); continue; }
+          break;
         }
-      );
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => ({}));
-        lastErr = `${model}: HTTP ${resp.status} ${err?.error?.message || ""}`.slice(0, 300);
-        continue;
+        const data = await resp.json();
+        text = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
+        if (text) { mode = `ai:${model}`; break; }
+        lastErr += ` | ${model}: empty`;
+        break;
       }
-      const data = await resp.json();
-      text = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
-      if (text) { mode = `ai:${model}`; break; }
-      lastErr = `${model}: empty response`;
+      if (text) break;
     }
     if (!text) throw new Error(lastErr || "no output");
-    result = parseJson(text);
+    result = cleanDeep(parseJson(text));
   } catch (e) {
     console.error("Gemini generation failed, falling back to demo:", e?.message);
     result = demoGenerate(input);
     mode = "demo";
   }
 
+  if (ent) {
+    // Only consume paid credit when real AI output was produced
+    if (mode !== "demo") { try { await addUse(ent); ent.used += 1; } catch (e) { console.error("addUse failed:", e?.message); } }
+    return Response.json({ result, mode, pro: summary(ent), paymentUrl, paymentUrlPro });
+  }
   const next = used + 1;
   jar.set(COOKIE, `${next}.${sign(next)}`, {
     httpOnly: true, sameSite: "lax", secure: true, path: "/", maxAge: 60 * 60 * 24 * 30,
   });
-  return Response.json({ result, mode, used: next, free: FREE_USES, paymentUrl });
+  return Response.json({ result, mode, used: next, free: FREE_USES, paymentUrl, paymentUrlPro });
 }
 
 // ---- prompt builder ----
@@ -114,9 +146,29 @@ const PLATFORMS = {
 
 const DIALECTS = {
   fusha: "عربية فصحى مبسطة",
-  khaleeji: "لهجة خليجية (سعودية) خفيفة",
-  masri: "لهجة مصرية خفيفة",
-  maghribi: "عربية مبسطة مناسبة للمغرب العربي",
+  khaleeji: "لهجة خليجية بيضاء (سعودية/إماراتية)",
+  masri: "لهجة مصرية",
+  maghribi: "دارجة مغاربية (مغربية، مع كلمات جزائرية شائعة)",
+};
+
+// Dialect style guides with few-shot style hints. Title / SEO fields stay in simple Arabic for search; description + bullets use the dialect.
+const DIALECT_GUIDE = {
+  fusha: `اكتب بعربية فصحى مبسطة وسليمة، بلا لهجة وبلا تعقيد.`,
+  khaleeji: `اكتب الوصف والنقاط بلهجة خليجية واضحة ومحببة (سعودية/إماراتية)، لا بالفصحى.
+استخدم مفردات مثل: وايد، حيل، مرّة، يجنن، تحفة، ما يتعوّض، الحين، شوف، يوصلك لين باب بيتك، لا يفوتك، سوّ لنفسك.
+مثال على الأسلوب المطلوب (للإلهام فقط، لا تنسخه):
+«ريحته تجنن وثباته حيل طويل! أول ما ترشّه بتحس إنك مختلف. اطلبه الحين ويوصلك لين باب بيتك، ولا تفوّت العرض.»
+«مرّة عملي ويدوم وايد، وسعره يستاهل. هدية تفرّح اللي تحبهم.»`,
+  masri: `اكتب الوصف والنقاط بلهجة مصرية دارجة واضحة، لا بالفصحى.
+استخدم مفردات مثل: أوي، خالص، دلوقتي، عشان، إزاي، ده/دي، هتحس، مش هتلاقي زيه، حاجة تحفة، يجنن، الشحن لحد باب بيتك.
+مثال على الأسلوب المطلوب (للإلهام فقط، لا تنسخه):
+«ريحته تجنن وبتفضل معاك طول اليوم! أول ما تحطه هتحس بالفرق. اطلبه دلوقتي والشحن لحد باب بيتك.»
+«عملي أوي ومش هتلاقي زيه بالسعر ده. هدية تحفة لأي حد بتحبه.»`,
+  maghribi: `اكتب الوصف والنقاط بالدارجة المغاربية (المغربية أساساً، ويجوز كلمات جزائرية شائعة)، لا بالفصحى.
+استخدم مفردات مثل: بزاف، واعر، مزيان، بغيتي، ديالك، كيعطيك، غادي، دابا، فاش، ماشي غير، واجد، التوصيل لباب الدار، الدفع عند الاستلام.
+مثال على الأسلوب المطلوب (للإلهام فقط، لا تنسخه):
+«الريحة ديالو واعرة بزاف وكتبقى معاك النهار كامل! بغيتي تبهر الناس؟ طلبو دابا والتوصيل لباب الدار.»
+«عملي بزاف وثمنو مزيان. هدية زوينة لكل واحد كتحب.»`,
 };
 
 const TONES = {
@@ -130,6 +182,7 @@ function buildPrompt(input) {
   const platform = PLATFORMS[input.platform] || PLATFORMS.salla;
   const dialect = DIALECTS[input.dialect] || DIALECTS.fusha;
   const tone = TONES[input.tone] || TONES.persuasive;
+  const guide = DIALECT_GUIDE[input.dialect] || DIALECT_GUIDE.fusha;
   return `أنت كاتب محتوى تجارة إلكترونية عربي محترف وخبير SEO.
 اكتب محتوى منتج جاهزاً للنسخ واللصق.
 
@@ -142,6 +195,10 @@ function buildPrompt(input) {
 اللغة/اللهجة: ${dialect}
 النبرة: ${tone}
 
+تعليمات اللهجة (مهمة جداً — التزم بها بوضوح في "description" و"bullets"):
+${guide}
+عنوان المنتج وعنوان SEO ووصف الميتا والكلمات المفتاحية تُكتب بعربية مبسطة مفهومة لأنها لمحركات البحث، ويجوز أن تضيف في "keywords" كلمتين أو ثلاثاً بالطريقة التي يبحث بها أهل اللهجة.
+
 أعد JSON فقط بدون أي نص آخر وبدون علامات markdown، بهذا الشكل:
 {
  "title": "عنوان منتج جذاب لا يتجاوز 70 حرفاً",
@@ -153,7 +210,7 @@ function buildPrompt(input) {
  "hashtags": ["6 هاشتاقات عربية مناسبة"],
  "english": "ترجمة إنجليزية تسويقية قصيرة للعنوان والوصف"
 }
-لا تخترع مواصفات تقنية غير مذكورة. لا تذكر أسعاراً غير مذكورة.`;
+اكتب بالحروف العربية فقط (ويُسمح بالأرقام وأسماء العلامات بالإنجليزية) ولا تستخدم أي لغة أخرى داخل النص العربي. لا تخترع مواصفات تقنية غير مذكورة. لا تذكر أسعاراً غير مذكورة.`;
 }
 
 // ---- demo fallback ----

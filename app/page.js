@@ -20,6 +20,7 @@ const faqs = [
 
 export default function Home() {
   const paymentUrl = process.env.PAYMENT_URL || "";
+  const paymentUrlPro = process.env.PAYMENT_URL_PRO || "";
   const free = parseInt(process.env.FREE_USES || "3", 10);
   return (
     <main>
@@ -50,7 +51,7 @@ export default function Home() {
       </section>
 
       <section id="tool" className="wrap">
-        <Tool paymentUrl={paymentUrl} free={free} />
+        <Tool paymentUrl={paymentUrl} paymentUrlPro={paymentUrlPro} free={free} />
       </section>
 
       <section className="wrap features">
@@ -82,10 +83,10 @@ export default function Home() {
             <h3>احترافي</h3>
             <div className="price">$9.99 <small>/ شهرياً</small></div>
             <ul><li>حتى 600 وصف شهرياً</li><li>أولوية في السرعة</li><li>مثالي للمتاجر الكبيرة والوكالات</li></ul>
-            <a href={paymentUrl || "#upgrade-soon"} className="btn ghost" target={paymentUrl ? "_blank" : undefined} rel="noopener">اشترك</a>
+            <a href={paymentUrlPro || "#upgrade-soon"} className="btn ghost" target={paymentUrlPro ? "_blank" : undefined} rel="noopener">اشترك</a>
           </div>
         </div>
-        <p id="upgrade-soon" className="muted center">{paymentUrl ? "" : "الدفع الإلكتروني يُفعَّل قريباً جداً."}</p>
+        <p id="upgrade-soon" className="muted center">{paymentUrl && paymentUrlPro ? "" : "الدفع الإلكتروني يُفعَّل قريباً جداً."}</p>
       </section>
 
       <section id="faq" className="wrap faq">

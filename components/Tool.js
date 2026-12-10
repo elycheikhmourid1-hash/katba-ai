@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 
 const platforms = [["salla", "سلة"], ["zid", "زد"], ["shopify", "Shopify"], ["instagram", "إنستغرام/تيك توك"], ["whatsapp", "واتساب"], ["marketplace", "نون/أمازون"]];
-const dialects = [["fusha", "فصحى مبسطة"], ["khaleeji", "خليجي"], ["masri", "مصري"], ["maghribi", "مغاربي"]];
+const dialects = [["fusha", "فصحى مبسطة"], ["khaleeji", "خليجي"], ["masri", "مصري"], ["maghribi", "مغاربي (دارجة)"]];
 const tones = [["persuasive", "إقناعي"], ["luxury", "فاخر"], ["friendly", "ودود"], ["pro", "احترافي"]];
 
 function Copy({ text }) {
@@ -24,7 +24,7 @@ function Block({ label, text }) {
   );
 }
 
-export default function Tool({ paymentUrl, free }) {
+export default function Tool({ paymentUrl, paymentUrlPro, free }) {
   const [f, setF] = useState({ name: "", category: "", features: "", audience: "", price: "", platform: "salla", dialect: "fusha", tone: "persuasive" });
   const [loading, setLoading] = useState(false);
   const [res, setRes] = useState(null);
@@ -32,11 +32,15 @@ export default function Tool({ paymentUrl, free }) {
   const [err, setErr] = useState("");
   const [used, setUsed] = useState(0);
   const [wall, setWall] = useState(false);
+  const [pro, setPro] = useState(null);
+  const [quota, setQuota] = useState(false);
 
   useEffect(() => {
     const u = parseInt(localStorage.getItem("katba_used") || "0", 10);
     setUsed(u);
-    if (u >= free) setWall(true);
+    fetch("/api/activate").then((r) => r.json()).then((d) => {
+      if (d.active) { setPro(d); setWall(false); } else if (u >= free) setWall(true);
+    }).catch(() => { if (u >= free) setWall(true); });
   }, [free]);
 
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -48,15 +52,19 @@ export default function Tool({ paymentUrl, free }) {
   async function submit(e) {
     e.preventDefault();
     setErr("");
-    if (used >= free) { setWall(true); return; }
+    if (!pro && used >= free) { setWall(true); return; }
     setLoading(true);
     try {
       const r = await fetch("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(f) });
       const data = await r.json();
-      if (r.status === 402) { setWall(true); localStorage.setItem("katba_used", String(free)); setUsed(free); return; }
+      if (r.status === 402) {
+        if (data.error === "quota") { setQuota(true); setPro((p) => (p ? { ...p, used: p.limit } : p)); return; }
+        setWall(true); localStorage.setItem("katba_used", String(free)); setUsed(free); return;
+      }
       if (!r.ok) { setErr(data.error || "حدث خطأ، حاول مرة أخرى"); return; }
-      setRes(data.result); setMode(data.mode); setUsed(data.used);
-      localStorage.setItem("katba_used", String(data.used));
+      setRes(data.result); setMode(data.mode);
+      if (data.pro) { setPro({ active: true, ...data.pro }); }
+      else { setUsed(data.used); localStorage.setItem("katba_used", String(data.used)); }
       setTimeout(() => document.getElementById("out")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
     } catch {
       setErr("تعذّر الاتصال، تحقق من الإنترنت وحاول مرة أخرى");
@@ -64,13 +72,14 @@ export default function Tool({ paymentUrl, free }) {
   }
 
   const left = Math.max(0, free - used);
+  const proLeft = pro ? Math.max(0, pro.limit - pro.used) : 0;
   const all = res ? [res.title, "", res.description, "", (res.bullets || []).join("\n"), "", "SEO: " + res.seo_title, res.meta_description, "", (res.hashtags || []).join(" ")].join("\n") : "";
 
   return (
     <div className="tool">
       <div className="tool-head">
         <h2>جرّب كَتبة الآن</h2>
-        <span className="counter">{left > 0 ? `متبقٍ لك ${left} من ${free} مجاناً` : "انتهت المحاولات المجانية"}</span>
+        <span className="counter">{pro ? `${pro.planName}: متبقٍ ${proLeft} من ${pro.limit}${pro.period === "month" ? " هذا الشهر" : ""}` : left > 0 ? `متبقٍ لك ${left} من ${free} مجاناً` : "انتهت المحاولات المجانية"}</span>
       </div>
       <form onSubmit={submit}>
         <div className="row2">
@@ -94,15 +103,21 @@ export default function Tool({ paymentUrl, free }) {
         {err && <p className="err">{err}</p>}
       </form>
 
-      {wall && (
+      {quota && pro && (
+        <div className="wall">
+          <h3>استهلكت رصيد {pro.planName} 🎯</h3>
+          <p>{pro.period === "month" ? "يتجدد رصيدك مع بداية الشهر القادم، أو يمكنك شراء باقة إضافية الآن." : "اشترِ باقة جديدة لمتابعة الكتابة."}</p>
+          {paymentUrl ? <a className="btn primary big" href={paymentUrl} target="_blank" rel="noopener">شراء باقة 100 وصف ←</a> : <button className="btn primary big" type="button" disabled>قريباً</button>}
+        </div>
+      )}
+      {wall && !pro && (
         <div className="wall">
           <h3>أعجبك كَتبة؟ 🎉</h3>
-          <p>استخدمت أوصافك المجانية. احصل على 100 وصف بـ $4.99 فقط — مرة واحدة، بدون اشتراك.</p>
-          {paymentUrl ? (
-            <a className="btn primary big" href={paymentUrl} target="_blank" rel="noopener">ترقية الآن ←</a>
-          ) : (
-            <button className="btn primary big" type="button" disabled>الترقية — قريباً</button>
-          )}
+          <p>استخدمت أوصافك المجانية. اختر ما يناسبك:</p>
+          <div className="wall-btns">
+            {paymentUrl ? <a className="btn primary big" href={paymentUrl} target="_blank" rel="noopener">100 وصف بـ $4.99 (مرة واحدة)</a> : <button className="btn primary big" type="button" disabled>الترقية — قريباً</button>}
+            {paymentUrlPro && <a className="btn ghost big" href={paymentUrlPro} target="_blank" rel="noopener">Pro: $9.99 / شهر (600 وصف)</a>}
+          </div>
         </div>
       )}
 
